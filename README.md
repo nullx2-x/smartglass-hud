@@ -45,7 +45,7 @@ v0.3.3 でプリズム越しに文字が読めるようになった (ユーザ�
 6. **iOSアプリに「画面の向き（プリズム）」セクション追加** — 接続後だけでなく
    ペアリング前でも反転を切り替えられるボタンを配置。`MIR_OK` 通知で表示も同期。
 
-検証 (2026-11-20, 実機 COM14 / MAC 68:ee:8f:db:e6:f8):
+検証 (2026-11-20, 実機 COM14 / MAC [redacted]):
 - コンパイル成功 (990,553 bytes, Core 3.0.3 / profile hud303)、
   merged.bin SHA-256 `2c44a99da3a7a57a7c610d844982c73f95f905e1e79ea2b61fa0a4f7d1b08c00`
   を J3L経由で書き込み・ハッシュ検証OK。
@@ -119,7 +119,7 @@ IPAワークフローは v0.3 から変更なし（互換維持）。
    **Flash Size: 4MB、PSRAM: QSPI PSRAM、Partition Scheme: Huge APP (3MB)**、
    COM ポートは実機のもの。
    ※実機チップは ESP32-S3FH4R2（Flash 4MB内蔵 / PSRAM 2MB内蔵・QSPI）だった
-     （2026-11-19 J3L・esptool実測、MAC 68:ee:8f:db:e6:f8）。16MB/OPI の想定は誤り。
+     （2026-11-19 J3L・esptool実測、MAC [redacted]）。16MB/OPI の想定は誤り。
 6. **書き込み前に工場ファームのバックアップを取る**（下記）。その後 Upload。
 7. 起動すると `PAIR READY` と6桁コードが出る。Serial Monitor は 115200 baud。
 
@@ -158,7 +158,7 @@ Notifications: `TOKEN:<token>`, `AUTH_OK`, `TXT_OK`, `PONG`, `MIR_OK:*`, `ERR:*`
   `2abfedffd2dffcb44b91d1a2f40d8645c5fce199f85c2206db6f4f22385b9e65`
 - 2026-11-19 実機書き込み: J3L (COM14) 経由で esptool write_flash 0x0 (merged.bin)、
   ハッシュ検証OK。書き込み前に工場ファーム全量バックアップ取得済み
-  （J3L `C:\Users\jacklow\muse\smartglass-hud\factory-backup-20261119.bin`、
+  （J3L `%USERPROFILE%\muse\smartglass-hud\factory-backup-20261119.bin`、
   4,194,304 bytes、SHA-256 `7663d9656b17298c2924e7c08478d87956e0794270e30b9633ee4b884d1c6886`）。
 - 実機の表示確認（PAIR READY＋6桁コード）とBLE接続確認はユーザー目視待ち。
 - 2026-11-19 v0.3.2 (QR追加版): コンパイル成功（987,789 bytes）、merged.bin SHA-256
