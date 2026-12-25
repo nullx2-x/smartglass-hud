@@ -3,7 +3,7 @@
 # (メーカー推奨が 3.0.3。BLEコールバック署名が 3.x 系の途中で変わるため、
 #  「最新」ではなくこの版に固定する)
 #
-# ボードオプションは実機のチップ実測に合わせたもの (2026-11-19 J3Lで確認):
+# ボードオプションは実機のチップ実測に合わせたもの (2026-11-19 host PCで確認):
 #   ESP32-S3FH4R2 = Embedded Flash 4MB / Embedded PSRAM 2MB (QSPI)
 #   → FlashSize=4M, PSRAM=enabled(QSPI), PartitionScheme=huge_app
 #     (BLEアプリは既定の1.2MB APPに収まらないため 3MB APP を使う)

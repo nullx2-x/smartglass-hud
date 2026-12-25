@@ -18,6 +18,7 @@ private let statusID  = CBUUID(string: "AC410002-7A01-4B0A-9A9F-8C2A013A0001")
     @Published var rotation = 3      // v0.3.4 firmware default: left side up for left eye
     private var central: CBCentralManager!
     private var peripheral: CBPeripheral?
+    private var pairingPeer: UUID?
     private var tx: CBCharacteristic?
     private var rx: CBCharacteristic?
     private var rememberedID: UUID? {
@@ -36,6 +37,10 @@ private let statusID  = CBUUID(string: "AC410002-7A01-4B0A-9A9F-8C2A013A0001")
     }
     func connect(_ device: CBPeripheral) {
         central.stopScan()
+        if let old = peripheral, old !== device { central.cancelPeripheralConnection(old) }
+        tx = nil; rx = nil; authorized = false
+        pairingCode = ""; pairingPeer = nil
+        rememberedID = device.identifier
         peripheral = device
         device.delegate = self
         state = "接続中..."
@@ -48,26 +53,33 @@ private let statusID  = CBUUID(string: "AC410002-7A01-4B0A-9A9F-8C2A013A0001")
                                       kSecAttrAccount as String:id.uuidString]
             SecItemDelete(query as CFDictionary)
         }
+        pairingCode = ""; pairingPeer = nil
+        if let peer = peripheral { central.cancelPeripheralConnection(peer) }
         rememberedID = nil
         authorized = false
         state = "保存済み認証情報を削除しました。HUD側もBOOTを5秒長押しして再ペアリングしてください"
     }
     func applyQRCode(_ raw: String) {
         // Payload from HUD firmware: sghud://pair?c=123456&n=SG-HUD-01
-        guard let comps = URLComponents(string: raw), comps.scheme == "sghud",
+        guard let comps = URLComponents(string: raw), comps.scheme == "sghud", comps.host == "pair",
+              comps.queryItems?.first(where: { $0.name == "n" })?.value == peripheral?.name,
+              peripheral != nil,
               let code = comps.queryItems?.first(where: { $0.name == "c" })?.value,
               code.count == 6, code.allSatisfy(\.isNumber) else {
             state = "QRの形式が違います（SmartGlass HUD用ではありません）"; return
         }
         pairingCode = code
         state = "QRからコードを取得しました"
-        // Already connected: pair immediately. Otherwise pair() runs after
-        // characteristic discovery (see didDiscoverCharacteristicsFor).
-        if peripheral != nil && tx != nil && !authorized { pair() }
+        pair()
     }
     func pair() {
-        guard pairingCode.count == 6, pairingCode.allSatisfy(\.isNumber) else { state = "6桁のコードを入力"; return }
+        guard let peer = peripheral, peer.identifier == rememberedID,
+              tx != nil, rx?.isNotifying == true else { state = "先にHUDを選択して接続してください"; return }
+        guard pairingCode.utf8.count == 6, pairingCode.utf8.allSatisfy({ (48...57).contains($0) })
+            else { state = "6桁のコードを入力"; return }
+        pairingPeer = peer.identifier
         send("PAIR:" + pairingCode)
+        pairingCode = ""
     }
     func cycleRotation() {
         // v0.3.4: rotate 90 degrees per tap (panel-side steps; watch the HUD and stop at the readable orientation)
@@ -82,7 +94,6 @@ private let statusID  = CBUUID(string: "AC410002-7A01-4B0A-9A9F-8C2A013A0001")
     }
     func sendText() {
         guard authorized else { state = "認証してください"; return }
-        // ASCII demo until Japanese font support is added on the ESP32.
         guard message.utf8.count <= 100 else { state = "100バイト以下にしてください"; return }
         send("TXT:" + message)
     }
@@ -132,16 +143,22 @@ extension HUDCentral: CBCentralManagerDelegate {
     }
     nonisolated func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         Task { @MainActor in
+            guard self.peripheral === peripheral else { return }
             self.connectedName = peripheral.name ?? "SG-HUD"
             self.state = "サービスを確認中"
             peripheral.discoverServices([serviceID])
         }
     }
     nonisolated func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
-        Task { @MainActor in self.state = "接続失敗"; self.peripheral = nil; self.scan() }
+        Task { @MainActor in
+            guard self.peripheral === peripheral else { return }
+            self.state = "接続失敗"; self.peripheral = nil; self.scan()
+        }
     }
     nonisolated func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         Task { @MainActor in
+            guard self.peripheral === peripheral else { return }
+            self.pairingCode = ""; self.pairingPeer = nil
             self.authorized = false; self.tx = nil; self.rx = nil; self.peripheral = nil
             self.state = "切断。再検索中"; self.scan()
         }
@@ -157,30 +174,42 @@ extension HUDCentral: CBPeripheralDelegate {
     }
     nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
         Task { @MainActor in
+            guard self.peripheral === peripheral, self.rememberedID == peripheral.identifier else { return }
             for c in service.characteristics ?? [] {
                 if c.uuid == writeID { self.tx = c }
                 if c.uuid == statusID { self.rx = c; peripheral.setNotifyValue(true,for:c) }
             }
-            self.rememberedID = peripheral.identifier
+        }
+    }
+    nonisolated func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
+        Task { @MainActor in
+            guard error == nil, self.peripheral === peripheral, self.rx === characteristic,
+                  characteristic.isNotifying, self.rememberedID == peripheral.identifier else { return }
             if let token = self.storedToken(for:peripheral.identifier) {
                 self.send("AUTH:" + token); self.state = "自動認証中"
-            } else if self.pairingCode.count == 6 {
-                self.pair(); self.state = "QR/入力済みコードでペアリング中"
             } else { self.state = "HUDに表示された6桁コードを入力" }
         }
     }
     nonisolated func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         Task { @MainActor in
-            guard let data = characteristic.value, let value = String(data:data,encoding:.utf8) else { return }
+            guard error == nil, self.peripheral === peripheral, self.rx === characteristic,
+                  self.rememberedID == peripheral.identifier,
+                  let data = characteristic.value, let value = String(data:data,encoding:.utf8) else { return }
             if value.hasPrefix("TOKEN:") {
                 let token = String(value.dropFirst(6))
+                guard self.pairingPeer == peripheral.identifier, token.utf8.count == 32,
+                      token.allSatisfy({ $0.isHexDigit && $0.isASCII }) else { return }
+                self.pairingPeer = nil
                 self.saveToken(token,for:peripheral.identifier)
                 self.authorized = true; self.state = "ペアリング完了"
             } else if value == "AUTH_OK" { self.authorized = true; self.state = "自動再接続完了" }
             else if value == "MIR_OK:1" { self.mirrorOn = true; self.state = "左右反転ON（プリズム用）" }
             else if value == "MIR_OK:0" { self.mirrorOn = false; self.state = "左右反転OFF（直接表示）" }
             else if value.hasPrefix("ROT_OK:") { self.rotation = Int(value.dropFirst(7)) ?? self.rotation; self.state = "回転を切り替えました（ROT:\(self.rotation)）" }
-            else { self.state = value }
+            else if value == "PAIR_RESET" {
+                self.pairingPeer = nil; self.pairingCode = ""; self.authorized = false
+                self.state = "HUDのペアリングが解除されました"
+            } else { self.pairingPeer = nil; self.state = value }
         }
     }
 }
@@ -253,7 +282,7 @@ struct QRScannerView: UIViewControllerRepresentable {
                     if !hud.authorized {
                         Section("検出されたデバイス") {
                             ForEach(hud.devices,id:\.identifier) { device in
-                                Button(device.name ?? "SG-HUD") { hud.connect(device) }
+                                Button((device.name ?? "SG-HUD") + " · " + device.identifier.uuidString) { hud.connect(device) }
                             }
                         }
                         Section("初回ペアリング") {
